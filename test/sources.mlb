@@ -1,0 +1,12 @@
+$(SML_LIB)/basis/basis.mlb
+
+../lib/github.com/sjqtentacles/sml-tar/sources.mlb
+
+harness.sml
+support.sml
+test_header.sml
+test_roundtrip.sml
+test_fixture.sml
+test_determinism.sml
+entry.sml
+main.sml
