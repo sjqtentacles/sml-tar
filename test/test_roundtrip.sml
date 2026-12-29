@@ -201,6 +201,10 @@ struct
       val () = Harness.checkInt "checksum padded with spaces" (1,
                  List.length (T.read (overwrite (arc1, 148,
                    StringCvt.padLeft #" " 6 (Int.fmt StringCvt.OCT (headerChecksum arc1))))))
+      val () = Harness.checkInt "junk after the checksum's NUL" (1,
+                 List.length (T.read (overwrite (arc1, 155, "x"))))
+      val () = badSum "wrong checksum with junk after its NUL"
+                 (0, overwrite (withChecksum (headerChecksum arc1 + 1) arc1, 155, "x"))
       (* two bytes over 127 in the name: a sum of signed chars is 512 lower *)
       val high = T.write [T.file ("\195\169", small)]
       fun highName v = List.map #name (T.read v)

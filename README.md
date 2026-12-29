@@ -141,7 +141,7 @@ tools/polybuild  Poly/ML build wrapper
 
 ## Tests
 
-107 deterministic checks across four suites:
+109 deterministic checks across four suites:
 
 - **ustar header** — independently recomputes the additive header checksum and
   verifies the `ustar` magic, version, typeflag, and 512-byte block padding.

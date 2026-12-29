@@ -252,7 +252,8 @@ struct
 
   (* The checksum is the sum of the header's bytes with the checksum field
      itself read as spaces. Some old writers summed signed chars, so either sum
-     is accepted. *)
+     is accepted. Bytes after a NUL that ends the number are ignored, as other
+     readers do. *)
   fun checkChecksum (v, off) =
     let
       fun sums (i, unsigned, signed) =
@@ -261,10 +262,14 @@ struct
           let val b = if i >= 148 andalso i < 156 then 32 else rd8 (v, off + i)
           in sums (i + 1, unsigned + b, signed + (if b >= 128 then b - 256 else b)) end
       val (unsigned, signed) = sums (0, 0, 0)
-      val (stored, wellFormed) = getNumber (v, off + 148, 8)
+      fun matches width =
+        let val (stored, wellFormed) = getNumber (v, off + 148, width)
+        in
+          wellFormed
+          andalso (stored = Int.toLarge unsigned orelse stored = Int.toLarge signed)
+        end
     in
-      if wellFormed
-         andalso (stored = Int.toLarge unsigned orelse stored = Int.toLarge signed)
+      if matches 8 orelse matches (String.size (getStr (v, off + 148, 8)))
       then ()
       else raise Tar ("bad header checksum at offset " ^ Int.toString off)
     end
