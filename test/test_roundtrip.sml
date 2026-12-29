@@ -89,6 +89,104 @@ struct
 
       val _ = Harness.section "empty archive"
       val () = Harness.checkInt "no entries" (0, List.length (T.read (T.write [])))
+
+      val _ = Harness.section "names: ustar prefix boundaries"
+      fun rep (n, s) = String.concat (List.tabulate (n, fn _ => s))
+      (* passes only for the documented exception *)
+      fun checkTar name thunk =
+        Harness.check name ((ignore (thunk ()); false) handle T.Tar _ => true | _ => false)
+      fun names es = List.map #name (T.read (T.write es))
+      fun checkName label nm =
+        Harness.checkStringList label ([nm, "next"], names [T.file (nm, small), T.file ("next", small)])
+      val () = checkName "100-byte name" (rep (100, "a"))
+      val () = checkName "100-byte component with trailing slash" (rep (100, "a") ^ "/")
+      val () = checkName "255 bytes: prefix 155, name 100" (rep (155, "p") ^ "/" ^ rep (99, "a"))
+      val () = checkName "256 bytes: prefix 155, name 100" (rep (155, "p") ^ "/" ^ rep (100, "a"))
+      val () = checkName "absolute name splits at a later slash"
+                 ("/" ^ rep (50, "a") ^ "/" ^ rep (49, "b"))
+      val () = checkTar "prefix of 156 bytes raises"
+                 (fn () => T.write [T.file (rep (156, "p") ^ "/a" ^ rep (99, "a"), small)])
+      val () = checkTar "absolute 101-byte name with one slash raises"
+                 (fn () => T.write [T.file ("/" ^ rep (100, "a"), small)])
+      val () = checkTar "empty name raises" (fn () => T.write [T.file ("", small)])
+      val () = checkTar "NUL in a name raises" (fn () => T.write [T.file ("a\000b", small)])
+
+      val _ = Harness.section "write refuses what the header cannot hold"
+      fun member (mode, mtime, data, typ) =
+        [ { name = "m", mode = mode, mtime = mtime, data = data, typ = typ } ]
+      val () = checkTyp "100-byte link target"
+                 (T.Symlink (rep (100, "t")),
+                  #typ (hd (T.read (T.write (member (511, 0, empty, T.Symlink (rep (100, "t"))))))))
+      val () = checkTar "101-byte symlink target raises"
+                 (fn () => T.write (member (511, 0, empty, T.Symlink (rep (101, "t")))))
+      val () = checkTar "101-byte hard link target raises"
+                 (fn () => T.write (member (420, 0, empty, T.HardLink (rep (101, "t")))))
+      val () = checkTar "NUL in a link target raises"
+                 (fn () => T.write (member (511, 0, empty, T.Symlink "a\000b")))
+      val () = checkTar "negative mtime raises"
+                 (fn () => T.write (member (420, ~1, empty, T.Regular)))
+      val () = checkTar "negative mode raises"
+                 (fn () => T.write (member (~1, 0, empty, T.Regular)))
+      val () = checkTar "mode of nine octal digits raises"
+                 (fn () => T.write (member (oct "100000000", 0, empty, T.Regular)))
+      val () = checkTar "directory with data raises"
+                 (fn () => T.write (member (493, 0, small, T.Directory)))
+      val () = checkTar "symlink with data raises"
+                 (fn () => T.write (member (511, 0, small, T.Symlink "t")))
+      val () = checkTar "hard link with data raises"
+                 (fn () => T.write (member (420, 0, small, T.HardLink "t")))
+
+      val _ = Harness.section "read: numeric fields and magic"
+      (* overwrite part of a valid one-member archive's header *)
+      fun patched (off, s) =
+        Word8Vector.mapi
+          (fn (i, b) => if i >= off andalso i < off + String.size s
+                        then Byte.charToByte (String.sub (s, i - off)) else b)
+          arc1
+      fun mtimeOf field = #mtime (hd (T.read (patched (136, field))))
+      val () = Harness.checkInt "mtime 2^31-1" (2147483647, mtimeOf "17777777777")
+      (* an mtime never makes the archive unreadable, and reads the same on
+         every compiler *)
+      val () = Harness.checkInt "mtime 2^31 reads as 0" (0, mtimeOf "20000000000")
+      fun repByte (n, c) = String.implode (List.tabulate (n, fn _ => c))
+      val () = Harness.checkInt "base-256 mtime -1 reads as 0" (0, mtimeOf (repByte (12, #"\255")))
+      val () = Harness.checkInt "base-256 mtime -2^31 reads as 0"
+                 (0, mtimeOf (repByte (8, #"\255") ^ "\128\000\000\000"))
+      val () = Harness.checkInt "base-256 mtime below -2^31 reads as 0"
+                 (0, mtimeOf (repByte (8, #"\255") ^ "\127\255\255\255"))
+      val () = Harness.checkIntList "mtime -1: read, write, read"
+                 ([0], List.map #mtime (T.read (T.write (T.read (patched (136, repByte (12, #"\255")))))))
+      val () = Harness.checkIntList "oversized base-256 mode: read, write, read"
+                 ([0], List.map #mode (T.read (T.write (T.read
+                         (patched (100, "\128\000\000\000\001\000\000\000"))))))
+      val () = Harness.checkInt "base-256 mtime 2^31-1"
+                 (2147483647, mtimeOf ("\128" ^ repByte (7, #"\000") ^ "\127\255\255\255"))
+      val () = Harness.checkInt "base-256 mtime 2^34 reads as 0"
+                 (0, mtimeOf ("\128" ^ repByte (6, #"\000") ^ "\004\000\000\000\000"))
+      val () = Harness.checkInt "mtime digits after the terminator are ignored"
+                 (1, mtimeOf "000001 00001")
+      val () = Harness.checkInt "base-256 mode" (420, #mode (hd (T.read (patched (100, "\128\000\000\000\000\000\001\164")))))
+      val () = Harness.checkInt "negative base-256 mode reads as 0"
+                 (0, #mode (hd (T.read (patched (100, repByte (8, #"\255"))))))
+      val () = Harness.checkInt "space padding" (83, mtimeOf "      123 \000 ")
+      val () = Harness.checkInt "blank field is zero" (0, mtimeOf "            ")
+      val () = checkTar "huge size raises" (fn () => T.read (patched (124, "17777777777")))
+      val () = checkTar "non-octal digit raises" (fn () => T.read (patched (124, "00000000019")))
+      val () = checkTar "size digits after the terminator raise"
+                 (fn () => T.read (patched (124, "000001 00001")))
+      val () = checkBytes "base-256 size"
+                 (small, #data (hd (T.read (patched (124, "\128" ^ repByte (10, #"\000") ^ "\001")))))
+      val () = checkTar "negative base-256 size raises"
+                 (fn () => T.read (patched (124, repByte (12, #"\255"))))
+      val () = checkTar "huge base-256 size raises"
+                 (fn () => T.read (patched (124, "\128" ^ repByte (11, #"\255"))))
+      val gnu =
+        Word8Vector.mapi
+          (fn (i, b) => if i >= 345 andalso i < 356
+                        then Byte.charToByte (String.sub ("12345670000", i - 345)) else b)
+          (patched (257, "ustar  \000"))
+      val () = Harness.checkStringList "old GNU header has no path prefix"
+                 (["only"], List.map #name (T.read gnu))
     in
       ()
     end

@@ -50,14 +50,16 @@ struct
     else
       let
         val n = String.size name
-        (* find the earliest '/' whose tail (after it) is <= 100 bytes *)
+        (* find the earliest '/' whose tail (after it) is <= 100 bytes. A
+           leading '/' cannot be the split point: an empty prefix means "no
+           prefix", so the slash would be lost. *)
         fun find i =
           if i >= n then NONE
           else if String.sub (name, i) = #"/" andalso (n - i - 1) <= 100
           then SOME i
           else find (i + 1)
       in
-        case find 0 of
+        case find 1 of
             SOME i =>
               let
                 val prefix = String.substring (name, 0, i)
@@ -92,12 +94,34 @@ struct
                     Word8.fromInt (Char.ord (String.sub (s, i))));
                   loop (i + 1))
         in loop 0 end
-      (* numeric octal field: (n-1) digits + trailing NUL within width n *)
+      (* numeric octal field: (n-1) digits + trailing NUL within width n; a
+         value needing all n digits fills the field without a terminator *)
       fun putOctal (off, value, width) =
-        putStr (off, octalStr (value, width - 1), width)
+        let val digits = if value < 0 then "" else octalStr (value, width - 1)
+        in
+          if value < 0 orelse String.size digits > width
+          then raise Tar ("numeric field out of range: " ^ name)
+          else putStr (off, digits, width)
+        end
+
+      fun hasNul s = Char.contains s #"\000"
+      val link = linkName typ
+      val size = Word8Vector.length data
+      val dataless =
+        case typ of
+            Directory => true
+          | Symlink _ => true
+          | HardLink _ => true
+          | _ => false
+      val () = if name = "" then raise Tar "empty member name" else ()
+      val () = if hasNul name orelse hasNul link
+               then raise Tar "NUL byte in member name or link target" else ()
+      val () = if String.size link > 100
+               then raise Tar ("link target too long to encode: " ^ link) else ()
+      val () = if dataless andalso size > 0
+               then raise Tar ("directory or link with data: " ^ name) else ()
 
       val (prefix, nameField) = splitName name
-      val size = Word8Vector.length data
 
       val () = putStr (0, nameField, 100)
       val () = putOctal (100, mode, 8)
@@ -111,7 +135,7 @@ struct
                in sp 148 end
       val () = Word8Array.update (arr, 156,
                  Word8.fromInt (Char.ord (typeFlag typ)))
-      val () = putStr (157, linkName typ, 100)
+      val () = putStr (157, link, 100)
       val () = putStr (257, "ustar", 5)        (* magic, NUL-terminated at 262 *)
       val () = putStr (263, "00", 2)           (* version *)
       (* uname/gname (265, 297) left empty; devmajor/devminor (329,337) zero;
@@ -157,7 +181,7 @@ struct
     else Word8.toInt (Word8Vector.sub (v, i))
 
   fun slice (v, start, len) =
-    if start < 0 orelse len < 0 orelse start + len > Word8Vector.length v
+    if start < 0 orelse len < 0 orelse len > Word8Vector.length v - start
     then raise Tar "record extends past end of input"
     else Word8VectorSlice.vector (Word8VectorSlice.slice (v, start, SOME len))
 
@@ -172,26 +196,65 @@ struct
       vecToStr (slice (v, off, len 0))
     end
 
-  (* parse a NUL/space-padded octal numeric field *)
-  fun getOctal (v, off, width) =
+  (* Parse a numeric field: NUL/space-padded octal, or the GNU base-256 form
+     (top bit of the first byte set, then a big-endian two's-complement
+     number). Returns the value and whether the field was well formed; for a
+     malformed one the value is that of the digits before the bad byte.
+     LargeInt because either form can exceed a 32-bit int. *)
+  fun getNumber (v, off, width) : LargeInt.int * bool =
     let
-      fun loop (i, acc, started) =
+      fun byte i = rd8 (v, off + i)
+      fun isPad c = c = 32 orelse c = 0
+      fun isOctal c = c >= 48 andalso c <= 55
+      fun leading i =
+        if i >= width then (0, true)
+        else if isPad (byte i) then leading (i + 1)
+        else digits (i, 0)
+      and digits (i, acc) =
+        if i < width andalso isOctal (byte i)
+        then digits (i + 1, acc * 8 + Int.toLarge (byte i - 48))
+        else (acc, trailing i)
+      and trailing i = i >= width orelse (isPad (byte i) andalso trailing (i + 1))
+      fun base256 (i, acc) =
         if i >= width then acc
-        else
-          let val c = rd8 (v, off + i) in
-            if c >= 48 andalso c <= 55 then loop (i + 1, acc * 8 + (c - 48), true)
-            else if not started andalso (c = 32 orelse c = 0)
-            then loop (i + 1, acc, false)   (* leading padding *)
-            else acc                         (* terminator *)
-          end
-    in loop (0, 0, false) end
+        else base256 (i + 1, acc * 256 + Int.toLarge (byte i))
+      val first = byte 0
+    in
+      if first < 128 then leading 0
+      else
+        (* seven value bits in the first byte, the highest being the sign *)
+        (base256 (1, Int.toLarge (first - (if first >= 192 then 256 else 128))), true)
+    end
 
-  (* is the 512-byte record at off the end-of-archive marker? (NUL name) *)
-  fun isZeroRecord (v, off) = rd8 (v, off) = 0
+  (* The payload size locates the next header, so it has to be exact. *)
+  fun getSize (v, off, width) : int =
+    let
+      fun bad what = raise Tar (what ^ " size field at offset " ^ Int.toString off)
+      val (n, wellFormed) = getNumber (v, off, width)
+    in
+      if not wellFormed then bad "unparsable"
+      else if n < 0 then bad "negative"
+      else Int.fromLarge n handle Overflow => bad "oversized"
+    end
 
+  (* Metadata does not affect where members lie, so a bad field does not make
+     the archive unreadable: a value outside 0 .. hi reads as 0. The bounds are
+     fixed so that every compiler gives the same answer, and are values that
+     `write` accepts. *)
+  fun getMeta hi (v, off, width) : int =
+    let val (n, _) = getNumber (v, off, width)
+    in if n >= 0 andalso n <= hi then Int.fromLarge n else 0 end
+
+  (* is the 512-byte record at off all zero, i.e. the end-of-archive marker? *)
+  fun isZeroRecord (v, off) =
+    let fun loop i = i >= blockSize orelse (rd8 (v, off + i) = 0 andalso loop (i + 1))
+    in loop 0 end
+
+  (* POSIX magic only: old GNU headers have "ustar  " here and keep
+     timestamps, not a path prefix, at offset 345 *)
   fun hasUstarMagic (v, off) =
     off + 262 < Word8Vector.length v
-    andalso getStr (v, off + 257, 5) = "ustar"
+    andalso vecToStr (slice (v, off + 257, 6)) = "ustar\000"
 
   fun parseTyp (v, off) =
     let
@@ -226,9 +289,9 @@ struct
         else
           let
             val name = parseName (v, off)
-            val mode = getOctal (v, off + 100, 8)
-            val size = getOctal (v, off + 124, 12)
-            val mtime = getOctal (v, off + 136, 12)
+            val mode = getMeta 16777215 (v, off + 100, 8)
+            val size = getSize (v, off + 124, 12)
+            val mtime = getMeta 2147483647 (v, off + 136, 12)
             val typ = parseTyp (v, off)
             val dataStart = off + blockSize
             val data = slice (v, dataStart, size)
