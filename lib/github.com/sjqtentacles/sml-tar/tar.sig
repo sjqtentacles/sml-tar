@@ -47,17 +47,21 @@ sig
       typ : typ }
 
   (* Raised on malformed input (truncated block, bad checksum, bad magic,
-     unparsable numeric field). *)
+     unparsable size field), and by `write` for an entry it cannot encode. *)
   exception Tar of string
 
   (* Parse an archive from its raw bytes into the members it contains, in
      archive order. The two trailing zero blocks are consumed and not
-     reported. Raises `Tar` on malformed input. *)
+     reported. Raises `Tar` on malformed input. Numeric fields may be octal or
+     GNU base-256. An mtime outside 0 .. 2^31-1, or a mode of more than
+     eight octal digits, reads as 0. *)
   val read : Word8Vector.vector -> entry list
 
   (* Serialize members to a ustar archive (header + padded data per member,
-     then two zero blocks). Deterministic. Raises `Tar` if a name is too long
-     to encode even with the prefix field. *)
+     then two zero blocks). Deterministic. Raises `Tar` for an entry the
+     format cannot hold: a name that is empty or too long to encode even with
+     the prefix field, a link target over 100 bytes, a NUL byte in either, a
+     negative or oversized mode or mtime, or a directory or link with data. *)
   val write : entry list -> Word8Vector.vector
 
   (* --- convenience constructors --- *)
