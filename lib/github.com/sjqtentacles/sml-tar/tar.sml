@@ -250,6 +250,25 @@ struct
     let fun loop i = i >= blockSize orelse (rd8 (v, off + i) = 0 andalso loop (i + 1))
     in loop 0 end
 
+  (* The checksum is the sum of the header's bytes with the checksum field
+     itself read as spaces. Some old writers summed signed chars, so either sum
+     is accepted. *)
+  fun checkChecksum (v, off) =
+    let
+      fun sums (i, unsigned, signed) =
+        if i >= blockSize then (unsigned, signed)
+        else
+          let val b = if i >= 148 andalso i < 156 then 32 else rd8 (v, off + i)
+          in sums (i + 1, unsigned + b, signed + (if b >= 128 then b - 256 else b)) end
+      val (unsigned, signed) = sums (0, 0, 0)
+      val (stored, wellFormed) = getNumber (v, off + 148, 8)
+    in
+      if wellFormed
+         andalso (stored = Int.toLarge unsigned orelse stored = Int.toLarge signed)
+      then ()
+      else raise Tar ("bad header checksum at offset " ^ Int.toString off)
+    end
+
   (* POSIX magic only: old GNU headers have "ustar  " here and keep
      timestamps, not a path prefix, at offset 345 *)
   fun hasUstarMagic (v, off) =
@@ -283,11 +302,15 @@ struct
   fun read v =
     let
       val n = Word8Vector.length v
+      fun zeroToEnd i = i >= n orelse (rd8 (v, i) = 0 andalso zeroToEnd (i + 1))
       fun loop (off, acc) =
-        if off + blockSize > n then List.rev acc
+        if off + blockSize > n then
+          if zeroToEnd off then List.rev acc
+          else raise Tar ("truncated header at offset " ^ Int.toString off)
         else if isZeroRecord (v, off) then List.rev acc
         else
           let
+            val () = checkChecksum (v, off)
             val name = parseName (v, off)
             val mode = getMeta 16777215 (v, off + 100, 8)
             val size = getSize (v, off + 124, 12)

@@ -137,12 +137,10 @@ struct
                  (fn () => T.write (member (420, 0, small, T.HardLink "t")))
 
       val _ = Harness.section "read: numeric fields and magic"
-      (* overwrite part of a valid one-member archive's header *)
-      fun patched (off, s) =
-        Word8Vector.mapi
-          (fn (i, b) => if i >= off andalso i < off + String.size s
-                        then Byte.charToByte (String.sub (s, i - off)) else b)
-          arc1
+      (* overwrite part of a valid one-member archive's header, and make its
+         checksum match again *)
+      fun resum v = withChecksum (headerChecksum v) v
+      fun patched (off, s) = resum (overwrite (arc1, off, s))
       fun mtimeOf field = #mtime (hd (T.read (patched (136, field))))
       val () = Harness.checkInt "mtime 2^31-1" (2147483647, mtimeOf "17777777777")
       (* an mtime never makes the archive unreadable, and reads the same on
@@ -180,13 +178,50 @@ struct
                  (fn () => T.read (patched (124, repByte (12, #"\255"))))
       val () = checkTar "huge base-256 size raises"
                  (fn () => T.read (patched (124, "\128" ^ repByte (11, #"\255"))))
-      val gnu =
-        Word8Vector.mapi
-          (fn (i, b) => if i >= 345 andalso i < 356
-                        then Byte.charToByte (String.sub ("12345670000", i - 345)) else b)
-          (patched (257, "ustar  \000"))
+      val gnu = resum (overwrite (patched (257, "ustar  \000"), 345, "12345670000"))
       val () = Harness.checkStringList "old GNU header has no path prefix"
                  (["only"], List.map #name (T.read gnu))
+
+      val _ = Harness.section "read: header checksum"
+      fun tarMessage thunk =
+        (ignore (thunk ()); "returned") handle T.Tar m => m | _ => "other exception"
+      fun badSum name (off, v) =
+        Harness.checkString name
+          ("bad header checksum at offset " ^ Int.toString off, tarMessage (fn () => T.read v))
+      val () = badSum "damaged name" (0, overwrite (arc1, 0, "O"))
+      val () = badSum "damaged last header byte" (0, overwrite (arc1, 511, "x"))
+      val () = badSum "damaged mtime" (0, overwrite (arc1, 136, "1"))
+      val () = badSum "checksum one too low" (0, withChecksum (headerChecksum arc1 - 1) arc1)
+      val () = badSum "checksum one too high" (0, withChecksum (headerChecksum arc1 + 1) arc1)
+      val () = badSum "blank checksum" (0, overwrite (arc1, 148, "        "))
+      val () = badSum "junk in the checksum field" (0, overwrite (arc1, 154, "x"))
+      val () = badSum "512 bytes of A" (0, vec (rep (512, "A")))
+      val () = badSum "damaged second member"
+                 (1024, overwrite (T.write [T.file ("a", small), T.file ("b", small)], 1024, "c"))
+      val () = Harness.checkInt "checksum padded with spaces" (1,
+                 List.length (T.read (overwrite (arc1, 148,
+                   StringCvt.padLeft #" " 6 (Int.fmt StringCvt.OCT (headerChecksum arc1))))))
+      (* two bytes over 127 in the name: a sum of signed chars is 512 lower *)
+      val high = T.write [T.file ("\195\169", small)]
+      fun highName v = List.map #name (T.read v)
+      val () = Harness.checkStringList "unsigned sum of high bytes" (["\195\169"], highName high)
+      val () = Harness.checkStringList "signed sum of high bytes" (["\195\169"],
+                 highName (withChecksum (headerChecksum high - 512) high))
+      val () = badSum "neither sum" (0, withChecksum (headerChecksum high - 256) high)
+
+      val _ = Harness.section "read: truncated input"
+      fun firstBytes n = Word8VectorSlice.vector (Word8VectorSlice.slice (arc1, 0, SOME n))
+      fun count v = List.length (T.read v)
+      val () = Harness.checkInt "no bytes" (0, count empty)
+      val () = Harness.checkInt "no end marker" (1, count (firstBytes 1024))
+      val () = Harness.checkInt "end marker cut short" (1, count (firstBytes 1100))
+      val () = Harness.checkInt "one zero block" (1, count (firstBytes 1536))
+      val () = checkTar "100-byte input raises" (fn () => T.read (vec (rep (100, "A"))))
+      val () = checkTar "511 bytes of a header raise" (fn () => T.read (firstBytes 511))
+      val () = checkTar "missing data raises" (fn () => T.read (firstBytes 512))
+      val () = Harness.checkString "partial second header"
+                 ("truncated header at offset 1024",
+                  tarMessage (fn () => T.read (Word8Vector.concat [firstBytes 1024, vec "junk"])))
     in
       ()
     end
