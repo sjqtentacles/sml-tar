@@ -57,8 +57,8 @@ zero blocks and any bytes after them are ignored. `write` serializes members
 into a ustar archive. Bytes are `Word8Vector.vector` throughout. Names longer
 than 100 bytes are encoded via the ustar `prefix` field (split on a `/`).
 `write` raises `Tar` for an entry the format cannot hold, such as a link target
-over 100 bytes; `read` raises it for a malformed size field. GNU
-base-256 numbers are understood; an mtime outside 0 .. 2^31-1 reads as 0.
+over 100 bytes; `read` raises it for a header whose checksum does not match, a
+malformed size field, or a truncated header or payload. GNU base-256 numbers are understood; an mtime outside 0 .. 2^31-1 reads as 0.
 
 ### Example
 
@@ -141,7 +141,7 @@ tools/polybuild  Poly/ML build wrapper
 
 ## Tests
 
-86 deterministic checks across four suites:
+109 deterministic checks across four suites:
 
 - **ustar header** — independently recomputes the additive header checksum and
   verifies the `ustar` magic, version, typeflag, and 512-byte block padding.
@@ -149,7 +149,8 @@ tools/polybuild  Poly/ML build wrapper
   block-plus-one / multi-file payloads, directories, symbolic and hard links,
   long names via the `prefix` field, and end-of-archive zero-block handling
   (including ignoring trailing garbage); entries `write` must refuse; and
-  malformed and base-256 numeric fields on `read`.
+  malformed and base-256 numeric fields, damaged headers and truncated input on
+  `read`.
 - **real fixture** — reads [`test/fixtures/sample.tar`](test/fixtures/sample.tar),
   created with the system `tar --format=ustar`, and asserts the reader extracts
   every member byte-exact, then re-packs and re-reads them.

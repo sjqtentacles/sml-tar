@@ -46,13 +46,15 @@ sig
       data : Word8Vector.vector,
       typ : typ }
 
-  (* Raised on malformed input (truncated block, bad checksum, bad magic,
+  (* Raised on malformed input (truncated header or data, bad header checksum,
      unparsable size field), and by `write` for an entry it cannot encode. *)
   exception Tar of string
 
   (* Parse an archive from its raw bytes into the members it contains, in
      archive order. The two trailing zero blocks are consumed and not
-     reported. Raises `Tar` on malformed input. Numeric fields may be octal or
+     reported; an archive that ends without them is accepted. Raises `Tar` on
+     malformed input, including any header whose checksum does not match.
+     Headers without the ustar magic (v7, old GNU) are read too. Numeric fields may be octal or
      GNU base-256. An mtime outside 0 .. 2^31-1, or a mode of more than
      eight octal digits, reads as 0. *)
   val read : Word8Vector.vector -> entry list

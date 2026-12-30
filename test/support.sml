@@ -65,6 +65,21 @@ struct
       loop (0, 0)
     end
 
+  (* an archive with its first header's checksum field set to `sum` *)
+  fun withChecksum sum v =
+    let val field = StringCvt.padLeft #"0" 6 (Int.fmt StringCvt.OCT sum) ^ "\000 "
+    in
+      Word8Vector.mapi
+        (fn (i, b) => if i >= 148 andalso i < 156
+                      then Byte.charToByte (String.sub (field, i - 148)) else b) v
+    end
+
+  (* overwrite bytes of an archive from `off` on *)
+  fun overwrite (v, off, s) =
+    Word8Vector.mapi
+      (fn (i, b) => if i >= off andalso i < off + String.size s
+                    then Byte.charToByte (String.sub (s, i - off)) else b) v
+
   (* the stored checksum from a header block (octal field at 148..155) *)
   fun storedChecksum block =
     let
